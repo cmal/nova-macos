@@ -27,8 +27,12 @@ scripts/fetch-model.sh
 LM="${NOVA_LM_DIR:-nova-lm/model}"
 (cd "$SS" && rm -rf build bopomofo* cangjie5* luna_* pinyin.yaml stroke* terra_* zhuyin.yaml essay.txt ./*.gram \
   installation.yaml user.yaml lua nova_lm nova_aux nova_themes en_dicts nova_english.txt)
-cp nova-schema/nova.schema.yaml nova-schema/default.yaml nova-schema/symbols.yaml nova-schema/symbols.custom.yaml \
+cp nova-schema/nova.schema.yaml nova-schema/nova_wubi.schema.yaml nova-schema/default.yaml \
+  nova-schema/symbols.yaml nova-schema/symbols.custom.yaml \
   nova-schema/nova_lexicon.txt nova-schema/nova_quanpin.txt nova-schema/nova_shuangpin.txt nova-schema/nova_rare.txt \
+  nova-schema/wubi_lm_dict.tsv \
+  nova-schema/wubi86_jidian.dict.yaml nova-schema/wubi86_jidian_extra.dict.yaml \
+  nova-schema/wubi86_jidian_user.dict.yaml nova-schema/wubi86_jidian_user_hamster.dict.yaml \
   "$DICT/nova_wx.dict.yaml" "$DICT/nova_wx_jp.dict.yaml" "$SS/"
 mkdir -p "$SS/lua" "$SS/nova_lm" "$SS/nova_aux" "$SS/nova_themes" "$SS/en_dicts"
 cp nova-schema/lua/*.lua "$SS/lua/"
@@ -47,6 +51,7 @@ cp "$LM/gpt2.gguf" "$LM/charmap.tsv" "$SS/nova_lm/"
 # 会顺手写下 installation.yaml、user.yaml，不随 app 分发。
 (cd "$SS" && "$OLDPWD/$APP/Contents/MacOS/Squirrel" --build && rm -f installation.yaml user.yaml && rm -rf ./*.userdb)
 [ -f "$SS/build/nova_wx.table.bin" ] || { echo "预编译词库失败：$SS/build 里没有 nova_wx.table.bin"; exit 1; }
+[ -f "$SS/build/wubi86_jidian.table.bin" ] || { echo "预编译五笔词库失败：$SS/build 里没有 wubi86_jidian.table.bin"; exit 1; }
 # 词库源文件（178 MB）编好就不再需要：librime 找不到源文件时直接用 build 里的词库，
 # 用户的 nova.custom.yaml 改了拼写规则也只重编 prism，不碰词库。
 rm -f "$SS/nova_wx.dict.yaml" "$SS/nova_wx_jp.dict.yaml"
@@ -55,25 +60,28 @@ echo "已放入 Nova 数据：$(du -sh "$SS" | cut -f1)"
 # GPT-2 标橙插件（nova-lm/build.sh 编出来的）连同它依赖的 Homebrew ggml、libomp 一起放进 app。
 # 这些库原本按 /opt/homebrew 的绝对路径互相引用，改成 @rpath，并给插件和 CPU 后端补上指向
 # Frameworks 的 rpath。改过的文件先 ad-hoc 签名，有证书时下面再统一重签。
-PLUG=lib/rime-plugins/librime-nova-lm.dylib
-if [ -f "$PLUG" ]; then
+# 两个插件都链接同一套 ggml：nova_lm（双拼标橙）和 wubi_lm（五笔整句重排）。
+PLUGS=(lib/rime-plugins/librime-nova-lm.dylib lib/rime-plugins/librime-wubi-lm.dylib)
+AVAILABLE_PLUGS=()
+for p in "${PLUGS[@]}"; do [ -f "$p" ] && AVAILABLE_PLUGS+=("$p"); done
+if [ "${#AVAILABLE_PLUGS[@]}" -gt 0 ]; then
   BREW="$(brew --prefix)"
   # ggml 的库名带主版本号（libggml.0、libggml.1），以插件实际链接的为准。
   # Homebrew 升级 ggml 之后旧名字的库就不在了，这时要先重编插件。
   GGML=()
   while IFS= read -r lib; do GGML+=("$lib"); done \
-    < <(otool -L "$PLUG" | awk '$1 ~ /\/libggml[^\/]*\.dylib$/ {print $1}')
-  [ "${#GGML[@]}" -gt 0 ] || { echo "GPT-2 插件没有链接 ggml：$PLUG"; exit 1; }
+    < <(for p in "${AVAILABLE_PLUGS[@]}"; do otool -L "$p"; done | awk '$1 ~ /\/libggml[^\/]*\.dylib$/ {print $1}' | sort -u)
+  [ "${#GGML[@]}" -gt 0 ] || { echo "GPT-2 插件没有链接 ggml"; exit 1; }
   for lib in "${GGML[@]}"; do
     [ -f "$lib" ] || { echo "插件链接的 $lib 不在了（Homebrew 升级过 ggml？）。先运行 nova-lm/build.sh 重编插件。"; exit 1; }
   done
   mkdir -p "$FW/rime-plugins/nova-lm"
   # 上次构建留下的 ggml 可能是另一个主版本，先清掉。
   rm -f "$FW"/libggml*.dylib
-  cp "$PLUG" "$FW/rime-plugins/"
+  cp "${AVAILABLE_PLUGS[@]}" "$FW/rime-plugins/"
   cp lib/rime-plugins/nova-lm/*.so "$FW/rime-plugins/nova-lm/"
   cp "${GGML[@]}" "$BREW/opt/libomp/lib/libomp.dylib" "$FW/"
-  chmod u+w "$FW"/libggml*.dylib "$FW/libomp.dylib" "$FW/rime-plugins/librime-nova-lm.dylib" \
+  chmod u+w "$FW"/libggml*.dylib "$FW/libomp.dylib" "$FW"/rime-plugins/librime-*-lm.dylib \
     "$FW"/rime-plugins/nova-lm/*.so
   CHANGES=(-change "$BREW/opt/libomp/lib/libomp.dylib" @rpath/libomp.dylib)
   install_name_tool -id @rpath/libomp.dylib "$FW/libomp.dylib" 2>/dev/null
@@ -83,10 +91,12 @@ if [ -f "$PLUG" ]; then
     install_name_tool -add_rpath @loader_path "$FW/$name" 2>/dev/null
     CHANGES+=(-change "$lib" "@rpath/$name")
   done
-  for f in "$FW"/libggml*.dylib "$FW/rime-plugins/librime-nova-lm.dylib" "$FW"/rime-plugins/nova-lm/*.so; do
+  for f in "$FW"/libggml*.dylib "$FW"/rime-plugins/librime-*-lm.dylib "$FW"/rime-plugins/nova-lm/*.so; do
     install_name_tool "${CHANGES[@]}" "$f" 2>/dev/null
   done
-  install_name_tool -add_rpath @loader_path/.. "$FW/rime-plugins/librime-nova-lm.dylib" 2>/dev/null
+  for p in "$FW"/rime-plugins/librime-*-lm.dylib; do
+    install_name_tool -add_rpath @loader_path/.. "$p" 2>/dev/null
+  done
   for f in "$FW"/rime-plugins/nova-lm/*.so; do
     install_name_tool -add_rpath @loader_path/../.. "$f" 2>/dev/null
     # 后端是 nova-lm/build.sh 从 Homebrew 复制来的，要和插件出自同一版 ggml。
@@ -94,13 +104,13 @@ if [ -f "$PLUG" ]; then
       [ -f "$FW/${dep#@rpath/}" ] || { echo "$(basename "$f") 要的 ${dep#@rpath/} 不在 app 里。先运行 nova-lm/build.sh 重编插件。"; exit 1; }
     done
   done
-  for f in "$FW"/libggml*.dylib "$FW/libomp.dylib" "$FW/rime-plugins/librime-nova-lm.dylib" \
+  for f in "$FW"/libggml*.dylib "$FW/libomp.dylib" "$FW"/rime-plugins/librime-*-lm.dylib \
            "$FW"/rime-plugins/nova-lm/*.so; do
     codesign --force --sign - "$f"
   done
   codesign --force --sign - --entitlements resources/Squirrel.entitlements "$APP"
   # 打包后不应再引用 /opt/homebrew。
-  if otool -L "$FW"/libggml*.dylib "$FW/libomp.dylib" "$FW/rime-plugins/librime-nova-lm.dylib" \
+  if otool -L "$FW"/libggml*.dylib "$FW/libomp.dylib" "$FW"/rime-plugins/librime-*-lm.dylib \
        "$FW"/rime-plugins/nova-lm/*.so | grep -q /opt/homebrew; then
     echo "打包后的 GPT-2 插件仍引用 /opt/homebrew"; exit 1
   fi

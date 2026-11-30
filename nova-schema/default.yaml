@@ -7,6 +7,7 @@ config_version: '1.0.nova'
 
 schema_list:
   - schema: nova
+  - schema: nova_wubi
 
 switcher:
   caption: 〔方案選單〕
