@@ -1,10 +1,11 @@
 # Nova Wubi -- Wubi whole-sentence input with GPT-2 reranking.
 #
-# Type Wubi codes separated by Space. Space marks a word boundary and is NOT
-# committed (it is a speller delimiter). Each code block may be 1-4 letters.
-# wubi_sentences.lua assembles the blocks into several whole-sentence candidates;
-# wubi_lm_filter scores them with the same GPT-2 weights Nova uses and puts the
-# most probable sentence first. Punctuation / Return commits the whole sentence.
+# Type Wubi codes continuously. Space is OPTIONAL: it only forces a hard word
+# boundary and is never committed. Each 1-4 letter code is split automatically;
+# wubi_sentences.lua emits several whole-sentence candidates for every possible
+# split, and wubi_lm_filter scores them with Nova's GPT-2 weights so the most
+# natural sentence becomes candidate 1. Return commits that candidate directly;
+# number keys are only needed to pick an alternative. Punctuation also commits.
 #
 # Mixing:
 #   * Wubi codes (lowercase a-z), highest priority.
@@ -57,7 +58,9 @@ speller:
   alphabet: abcdefghijklmnopqrstuvwxyz
   # Space and apostrophe are boundaries; neither is emitted as a literal space.
   delimiter: " '"
-  max_code_length: 4
+  # Do NOT auto-confirm at 4 letters: wqnt would be locked as 偶然性 before the
+  # decoder ever sees wqntyb. The Lua filter enumerates 1..4 letter splits itself.
+  max_code_length: 0
   auto_select: false
 
 translator:
@@ -91,3 +94,4 @@ wubi_lm:
   context: 30
   threads: 4
   min_sentences: 2
+  max_sentences: 24

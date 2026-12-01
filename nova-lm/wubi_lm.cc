@@ -156,6 +156,7 @@ class WubiLmFilter : public rime::Filter {
       config->GetInt("wubi_lm/context", &context_chars_);
       config->GetInt("wubi_lm/threads", &threads_);
       config->GetInt("wubi_lm/min_sentences", &min_sentences_);
+      config->GetInt("wubi_lm/max_sentences", &max_sentences_);
     }
     if (!model_file_.empty()) model_file_ = resolve(model_file_);
     if (ctx = engine_->context()) {
@@ -299,7 +300,7 @@ class WubiLmFilter : public rime::Filter {
   int context_chars_ = 30;
   int threads_ = 4;
   int min_sentences_ = 2;
-  int max_sentences_ = 8;
+  int max_sentences_ = 24;
   rime::Context *ctx = nullptr;
   u32string history_;
   rime::connection commit_connection_;
