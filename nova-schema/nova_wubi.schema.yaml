@@ -1,0 +1,97 @@
+# Nova Wubi -- Wubi whole-sentence input with GPT-2 reranking.
+#
+# Type Wubi codes continuously. Space is OPTIONAL: it only forces a hard word
+# boundary and is never committed. Each 1-4 letter code is split automatically;
+# wubi_sentences.lua emits several whole-sentence candidates for every possible
+# split, and wubi_lm_filter scores them with Nova's GPT-2 weights so the most
+# natural sentence becomes candidate 1. Return commits that candidate directly;
+# number keys are only needed to pick an alternative. Punctuation also commits.
+#
+# Mixing:
+#   * Wubi codes (lowercase a-z), highest priority.
+#   * English: type an all-uppercase word, or an email / URL (recognizer patterns),
+#     or press Shift (inline_ascii) for a short ASCII run.
+#   * Press Space between Wubi blocks; the Space never reaches the application.
+
+schema:
+  schema_id: nova_wubi
+  name: "Nova 五笔整句"
+  version: "0.1"
+  author:
+    - "based on JiDian W86 (KyleBing) and nova-ime (GPL-3.0)"
+  description: |
+    五笔整句 + 空格分词 + GPT-2 整句重排。空格不上屏。
+
+switches:
+  - name: ascii_mode
+    states: [中文, 英文]
+  - name: full_shape
+    states: [半角, 全角]
+  - name: ascii_punct
+    states: [。，, ．，]
+
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - table_translator
+  filters:
+    - lua_filter@*wubi_sentences
+    - wubi_lm_filter
+    - uniquifier
+
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxyz
+  # Space and apostrophe are boundaries; neither is emitted as a literal space.
+  delimiter: " '"
+  # Do NOT auto-confirm at 4 letters: wqnt would be locked as 偶然性 before the
+  # decoder ever sees wqntyb. The Lua filter enumerates 1..4 letter splits itself.
+  max_code_length: 0
+  auto_select: false
+
+translator:
+  dictionary: wubi86_jidian
+  prism: nova_wubi
+  enable_sentence: false
+  enable_user_dict: false
+  max_phrase_length: 4
+
+# Space is consumed as a delimiter; keep the editor from committing on Space.
+key_binder:
+  import_preset: default
+  bindings:
+    - { when: has_menu, accept: space, send: apostrophe }
+
+punctuator:
+  import_preset: symbols
+
+recognizer:
+  patterns:
+    punct: '^/([0-9]0?|[A-Za-z]+)$'
+    uppercase: "^[A-Z][-_+.'0-9A-Za-z]*$"
+    email: "^([A-Za-z][-_.0-9A-Za-z]*|)@.*$"
+    url: "^(www[.]|https?:|ftp[.:]|mailto:|file:).*$|^[a-z]+[.].+$"
+
+# GPT-2 whole-sentence reranking. Model path is resolved under the user data dir
+# (where install-nova.sh places nova_lm/) or the app's SharedSupport.
+wubi_lm:
+  enabled: true
+  model: nova_lm/gpt2.gguf
+  context: 30
+  threads: 4
+  min_sentences: 2
+  max_sentences: 24
